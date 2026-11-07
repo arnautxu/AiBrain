@@ -3,13 +3,11 @@ import path from "node:path";
 import { ResourceLockTimeoutError, StorageError } from "@/storage/errors";
 import { ResourceLockManager, type ResourceLockLease } from "@/storage/resource-lock";
 
-const MEBIBYTE = 1024 * 1024;
 const DEFAULT_MAX_ACTIVE_UPLOADS = 2;
-const DEFAULT_MINIMUM_FREE_BYTES = 1024 * MEBIBYTE;
-const DEFAULT_MINIMUM_FREE_RATIO_PPM = 50_000;
-const DEFAULT_WORST_CASE_ACTIVE_BYTES = 512 * MEBIBYTE;
 const DEFAULT_RETRY_AFTER_MS = 5_000;
-const PARTS_PER_MILLION = 1_000_000;
+
+/** Free space required at upload admission, in decimal bytes; not a file-size limit. */
+export const DOCUMENT_UPLOAD_MINIMUM_FREE_BYTES = 1_000_000_000;
 
 type FilesystemCapacity = {
   bavail: bigint;
@@ -41,34 +39,6 @@ function checkedInteger(name: string, value: number, minimum: number, maximum: n
   return value;
 }
 
-function configuredRatioPpm() {
-  const raw = process.env.AIBRAIN_MINIMUM_FREE_RATIO?.trim();
-  if (!raw) return DEFAULT_MINIMUM_FREE_RATIO_PPM;
-  if (!/^(?:0(?:\.[0-9]{1,6})?|0?\.[0-9]{1,6})$/u.test(raw)) {
-    throw new StorageError(
-      "DOCUMENT_STORAGE_GATE_INVALID",
-      "AIBRAIN_MINIMUM_FREE_RATIO must be between zero and 0.95 with at most six decimals.",
-    );
-  }
-  const ratio = Number(raw);
-  if (!Number.isFinite(ratio) || ratio < 0 || ratio > 0.95) {
-    throw new StorageError(
-      "DOCUMENT_STORAGE_GATE_INVALID",
-      "AIBRAIN_MINIMUM_FREE_RATIO must be between zero and 0.95.",
-    );
-  }
-  return Math.ceil(ratio * PARTS_PER_MILLION);
-}
-
-function maximum(left: bigint, right: bigint) {
-  return left > right ? left : right;
-}
-
-function ratioBytes(totalBytes: bigint, ratioPpm: number) {
-  const numerator = totalBytes * BigInt(ratioPpm);
-  return (numerator + BigInt(PARTS_PER_MILLION - 1)) / BigInt(PARTS_PER_MILLION);
-}
-
 export class DocumentStorageBackpressureError extends StorageError {
   readonly retryable = true;
 
@@ -79,7 +49,18 @@ export class DocumentStorageBackpressureError extends StorageError {
   ) {
     super(
       "DOCUMENT_STORAGE_BACKPRESSURE",
-      "Document storage does not have enough safety headroom for another active upload.",
+      "Too many document uploads are active.",
+    );
+  }
+}
+
+export class DocumentStorageInsufficientSpaceError extends StorageError {
+  readonly retryable = true;
+
+  constructor(readonly availableBytes: bigint, readonly requiredBytes: bigint) {
+    super(
+      "DOCUMENT_STORAGE_INSUFFICIENT_SPACE",
+      "At least 1 GB of free document storage is required to admit an upload.",
     );
   }
 }
@@ -87,17 +68,19 @@ export class DocumentStorageBackpressureError extends StorageError {
 /**
  * Installation-wide admission for the complete upload + preview lifecycle.
  *
- * Every active slot is conservatively budgeted at the configured worst case.
- * The capacity check reserves all possible simultaneous slots, so independent
- * processes cannot race the filesystem below the operational free-space floor.
+ * Each admission requires at least 1,000,000,000 available bytes, independently
+ * of volume size or slot count. Shared slots still bound concurrent lifecycles;
+ * this admission check does not reserve bytes or guarantee space for later writes.
  */
 export class FileDocumentStorageGate {
   readonly rootDirectory: string;
   readonly capacityRoot: string;
   readonly maxActiveUploads: number;
-  readonly minimumFreeBytes: number;
-  readonly minimumFreeRatioPpm: number;
-  readonly worstCaseActiveBytes: number;
+  readonly minimumFreeBytes = DOCUMENT_UPLOAD_MINIMUM_FREE_BYTES;
+  /** @deprecated Compatibility projection; admission no longer uses a ratio. */
+  readonly minimumFreeRatioPpm = 0;
+  /** @deprecated Compatibility projection; admission no longer reserves a burst. */
+  readonly worstCaseActiveBytes = 0;
   readonly retryAfterMs: number;
   private readonly locks: ResourceLockManager;
   private readonly readCapacity: () => Promise<FilesystemCapacity>;
@@ -106,8 +89,11 @@ export class FileDocumentStorageGate {
     rootDirectory: string;
     capacityRoot: string;
     maxActiveUploads?: number;
+    /** @deprecated Ignored: the admission threshold is fixed at 1 GB. */
     minimumFreeBytes?: number;
+    /** @deprecated Ignored: volume ratios do not affect upload admission. */
     minimumFreeRatioPpm?: number;
+    /** @deprecated Ignored: slot count does not multiply the admission threshold. */
     worstCaseActiveBytes?: number;
     retryAfterMs?: number;
     staleAfterMs?: number;
@@ -137,34 +123,6 @@ export class FileDocumentStorageGate {
       ),
       1,
       64,
-    );
-    this.minimumFreeBytes = checkedInteger(
-      "minimumFreeBytes",
-      options.minimumFreeBytes ?? configuredInteger(
-        "AIBRAIN_MINIMUM_FREE_BYTES",
-        DEFAULT_MINIMUM_FREE_BYTES,
-        0,
-        Number.MAX_SAFE_INTEGER,
-      ),
-      0,
-      Number.MAX_SAFE_INTEGER,
-    );
-    this.minimumFreeRatioPpm = checkedInteger(
-      "minimumFreeRatioPpm",
-      options.minimumFreeRatioPpm ?? configuredRatioPpm(),
-      0,
-      950_000,
-    );
-    this.worstCaseActiveBytes = checkedInteger(
-      "worstCaseActiveBytes",
-      options.worstCaseActiveBytes ?? configuredInteger(
-        "AIBRAIN_DOCUMENT_WORST_CASE_ACTIVE_BYTES",
-        DEFAULT_WORST_CASE_ACTIVE_BYTES,
-        128 * MEBIBYTE,
-        4 * 1024 * MEBIBYTE,
-      ),
-      128 * MEBIBYTE,
-      4 * 1024 * MEBIBYTE,
     );
     this.retryAfterMs = checkedInteger(
       "retryAfterMs",
@@ -208,26 +166,20 @@ export class FileDocumentStorageGate {
         { cause: error },
       );
     }
-    if (capacity.bavail < 0n || capacity.bsize <= 0n || capacity.blocks <= 0n) {
+    if (
+      !capacity || typeof capacity.bavail !== "bigint" || typeof capacity.bsize !== "bigint"
+      || typeof capacity.blocks !== "bigint" || capacity.bavail < 0n
+      || capacity.bsize <= 0n || capacity.blocks <= 0n || capacity.bavail > capacity.blocks
+    ) {
       throw new StorageError(
         "DOCUMENT_STORAGE_CAPACITY_UNAVAILABLE",
         "Document storage capacity returned invalid filesystem values.",
       );
     }
     const availableBytes = capacity.bavail * capacity.bsize;
-    const totalBytes = capacity.blocks * capacity.bsize;
-    const operationalFloor = maximum(
-      BigInt(this.minimumFreeBytes),
-      ratioBytes(totalBytes, this.minimumFreeRatioPpm),
-    );
-    const activeReservation = BigInt(this.maxActiveUploads) * BigInt(this.worstCaseActiveBytes);
-    const requiredBytes = operationalFloor + activeReservation;
+    const requiredBytes = BigInt(DOCUMENT_UPLOAD_MINIMUM_FREE_BYTES);
     if (availableBytes < requiredBytes) {
-      throw new DocumentStorageBackpressureError(
-        this.retryAfterMs,
-        availableBytes,
-        requiredBytes,
-      );
+      throw new DocumentStorageInsufficientSpaceError(availableBytes, requiredBytes);
     }
   }
 

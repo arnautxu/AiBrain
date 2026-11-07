@@ -67,12 +67,19 @@ amplían cambiando recursos/configuración, no código.
 
 El upload completo también usa slots compartidos
 (`AIBRAIN_DOCUMENT_MAX_ACTIVE_UPLOADS`). Antes de leer el multipart se mide el
-volumen y se reserva de forma conservadora el peor caso de todos los uploads
-simultáneos (`AIBRAIN_DOCUMENT_WORST_CASE_ACTIVE_BYTES`, 512 MiB por defecto),
-además del mayor margen entre `AIBRAIN_MINIMUM_FREE_BYTES` y
-`AIBRAIN_MINIMUM_FREE_RATIO`. Si no cabe ese burst sin degradar el host, la API
-devuelve `429 Retry-After` y no persiste el body. Es backpressure operativo de
-la instalación, no una cuota de usuario.
+espacio disponible para el proceso en el volumen de datos: se admite el adjunto
+cuando hay al menos **1.000.000.000 bytes libres (1 GB decimal)**. El umbral es
+fijo; no depende del porcentaje del disco, del tamaño del fichero ni de una
+multiplicación por los slots simultáneos. Los parámetros históricos
+`AIBRAIN_MINIMUM_FREE_BYTES`, `AIBRAIN_MINIMUM_FREE_RATIO` y
+`AIBRAIN_DOCUMENT_WORST_CASE_ACTIVE_BYTES` no alteran esta admisión.
+Por debajo se devuelve `507` antes de persistir el body; una medida
+no disponible o inválida falla cerrada con `503`. La saturación de slots conserva
+su respuesta `429 Retry-After`. Los slots siguen limitando la concurrencia
+y se liberan también ante fallo. Admitir un upload no reserva espacio para todas
+sus escrituras posteriores: los errores reales de disco lleno no se convierten
+en éxito. Este umbral de espacio libre no cambia los límites de tamaño, formato
+o procesamiento de documentos.
 
 El volumen oficial `publishWriteRoot` se mide de forma independiente. Cada
 confirmación adquiere un gate global entre procesos y reserva el tamaño del

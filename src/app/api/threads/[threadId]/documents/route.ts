@@ -26,11 +26,36 @@ export const runtime = "nodejs";
 
 type RouteContext = { params: Promise<{ threadId: string }> };
 
+function isNoSpaceError(error: unknown) {
+  const seen = new Set<object>();
+  for (let depth = 0; depth < 8 && error && typeof error === "object"; depth += 1) {
+    if (seen.has(error)) return false;
+    seen.add(error);
+    if ("code" in error && error.code === "ENOSPC") return true;
+    error = "cause" in error ? error.cause : undefined;
+  }
+  return false;
+}
+
 function documentErrorResponse(error: unknown) {
-  const code = error instanceof UploadValidationError || error instanceof StorageError
+  const taggedCode = error instanceof UploadValidationError || error instanceof StorageError
     ? error.code
     : "DOCUMENT_UPLOAD_FAILED";
+  const code = taggedCode === "DOCUMENT_STORAGE_CAPACITY_UNAVAILABLE" ? taggedCode
+    : isNoSpaceError(error) ? "DOCUMENT_STORAGE_INSUFFICIENT_SPACE" : taggedCode;
   operationalLogger.warn("document.upload_rejected", { code });
+  if (code === "DOCUMENT_STORAGE_INSUFFICIENT_SPACE") {
+    return NextResponse.json({
+      error: "Cal almenys 1 GB d’espai lliure al servidor per adjuntar fitxers. Allibera espai i torna-ho a provar.",
+      code,
+    }, { status: 507 });
+  }
+  if (code === "DOCUMENT_STORAGE_CAPACITY_UNAVAILABLE") {
+    return NextResponse.json({
+      error: "No s’ha pogut comprovar l’espai disponible per adjuntar fitxers. Torna-ho a provar.",
+      code,
+    }, { status: 503 });
+  }
   if (code === "DOCUMENT_AUDIO_UNAVAILABLE") {
     return NextResponse.json({ error: "La transcripció d’àudio no està disponible en aquesta instal·lació.", code }, { status: 503 });
   }
@@ -226,7 +251,7 @@ export async function POST(request: Request, context: RouteContext) {
       }
     }, { signal: request.signal });
   } catch (error) {
-    if (!(error instanceof UploadValidationError) && !(error instanceof StorageError)) {
+    if (!(error instanceof UploadValidationError) && !(error instanceof StorageError) && !isNoSpaceError(error)) {
       const resourceError = libraryResourceErrorResponse(error, "Documento no encontrado.");
       if (resourceError) return resourceError;
       return workbenchErrorResponse(error, "No s’ha pogut verificar el fil del document.");
