@@ -21,6 +21,12 @@ export type AutomationThreadDelivery = {
   createdAt: string;
 };
 
+type AutomationThreadBinding = Pick<AutomationThreadDelivery, "taskId" | "ownerUserId" | "projectId">;
+
+function sameTaskBinding(left: AutomationThreadBinding, right: AutomationThreadBinding) {
+  return left.taskId === right.taskId && left.ownerUserId === right.ownerUserId && left.projectId === right.projectId;
+}
+
 type AutomationAudienceState = {
   schemaVersion: 1;
   installationId: string;
@@ -116,19 +122,25 @@ export class FileAutomationAudienceStore {
     }
   }
 
-  async record(input: Omit<AutomationThreadDelivery, "schemaVersion" | "createdAt">) {
+  async record(
+    input: Omit<AutomationThreadDelivery, "schemaVersion" | "createdAt">,
+    { reuseTaskThread = false } = {},
+  ) {
     return this.locks.withLock(`automation-audience:${this.options.installationId}`, async () => {
       const state = await this.readUnlocked();
       const existing = state.deliveries.find(({ runKey }) => runKey === input.runKey);
       if (existing) {
-        const matches = existing.taskId === input.taskId && existing.ownerUserId === input.ownerUserId &&
-          existing.projectId === input.projectId && existing.threadId === input.threadId;
+        const matches = sameTaskBinding(existing, input) && existing.threadId === input.threadId;
         if (!matches) {
           throw new AutomationAudienceStoreError("AUTOMATION_DELIVERY_CONFLICT", "La ejecución ya está vinculada a otro resultado.");
         }
         return existing;
       }
-      if (state.deliveries.some(({ threadId }) => threadId === input.threadId)) {
+      const threadBinding = state.deliveries.find(({ threadId }) => threadId === input.threadId);
+      if (threadBinding) {
+        // Authorize one result conversation for the task. Occurrence-to-chat
+        // links are stored per run in the existing run journal.
+        if (reuseTaskThread && sameTaskBinding(threadBinding, input)) return threadBinding;
         throw new AutomationAudienceStoreError("AUTOMATION_DELIVERY_CONFLICT", "La conversación ya pertenece a otra ejecución.");
       }
       const createdAt = new Date(this.now()).toISOString();
@@ -148,5 +160,9 @@ export class FileAutomationAudienceStore {
   async findByThread(threadId: string) {
     if (!UUID.test(threadId)) return null;
     return (await this.list()).find((delivery) => delivery.threadId === threadId) ?? null;
+  }
+
+  async findLatestTaskThread(binding: AutomationThreadBinding) {
+    return (await this.list()).findLast((delivery) => sameTaskBinding(delivery, binding)) ?? null;
   }
 }

@@ -16,6 +16,7 @@ import {
   getThread,
   getThreadRuntimeContext,
 } from "@/workbench/store";
+import { WorkbenchNotFoundError } from "@/workbench/errors";
 import type { AutomationTask } from "@/automations/contracts";
 import { FileAutomationAudienceStore } from "@/automations/audience-store";
 import { authorizedConnectorMentionIdsForTurn } from "@/connectors/mentions";
@@ -78,31 +79,46 @@ async function executeTurn(input: ScheduledExecutionInput, host: Awaited<ReturnT
     throw new Error("La automatización no pertenece a este empleado o instalación.");
   }
   const signal = host?.signal ?? input.signal ?? new AbortController().signal;
-  const thread = input.existingThreadId
-    ? null
-    : await createThread(input.session, input.task.projectId, `Programada · ${input.task.name}`, {
-      // Persist this boundary before a runtime thread is available. If the
-      // worker dies between creating the workbench thread and recording its
-      // run journal entry, recovery reuses this exact visible conversation.
-      id: stableUuid(`${input.runKey}:workbench-thread`),
-    });
-  const threadId = input.existingThreadId ?? thread?.id;
-  if (!threadId) throw new Error("No se ha podido preparar la conversación programada.");
-  await input.onThreadPrepared?.(threadId);
-  // One durable delivery manifest per occurrence. Recipient membership is
-  // intentionally not copied here: every read resolves the task's current
-  // user/group selectors so later removals revoke access immediately.
-  await new FileAutomationAudienceStore({
+  const audience = new FileAutomationAudienceStore({
     installationId: input.installation.installationId,
     dataRoot: input.installation.paths.dataRoot,
-  }).record({
-    runKey: input.runKey,
+  });
+  const binding = {
     taskId: input.task.id,
     ownerUserId: input.task.userId,
     projectId: input.task.projectId,
-    threadId,
-  });
-  const context = await getThreadRuntimeContext(input.session, threadId);
+  };
+  let threadId = input.existingThreadId;
+  let persistedContext: Awaited<ReturnType<typeof getThreadRuntimeContext>> | undefined;
+  if (!threadId) {
+    const previous = await audience.findLatestTaskThread(binding);
+    if (previous) {
+      try {
+        const context = await getThreadRuntimeContext(input.session, previous.threadId);
+        if (context.projectId !== binding.projectId) throw new Error("El proyecto de la automatización ha cambiado.");
+        threadId = previous.threadId;
+        persistedContext = context;
+      } catch (error) {
+        if (!(error instanceof WorkbenchNotFoundError)) throw error;
+      }
+    }
+    if (!threadId) {
+      // A process can stop after creating the chat but before recording the
+      // occurrence. The stable task ID lets the next attempt reuse it.
+      const stableId = stableUuid(JSON.stringify([
+        "automation-workbench-thread", input.installation.installationId,
+        binding.ownerUserId, binding.projectId, binding.taskId, previous?.threadId ?? null,
+      ]));
+      const thread = await createThread(input.session, binding.projectId, `Programada · ${input.task.name}`, { id: stableId });
+      threadId = thread.id;
+    }
+  }
+  await input.onThreadPrepared?.(threadId);
+  await audience.record({ ...binding, runKey: input.runKey, threadId }, { reuseTaskThread: true });
+  persistedContext ??= await getThreadRuntimeContext(input.session, threadId);
+  // The workbench chat remains the durable result log. Every occurrence starts
+  // its own Codex thread, with no previous conversation or inherited transcript.
+  const context = { ...persistedContext, runtimeThreadToken: null, branchHistory: null };
   if (context.projectId !== input.task.projectId) throw new Error("El proyecto de la automatización ha cambiado.");
   const runtimeConfig = readRuntimeConfig(input.installation.installationId, context.workspaceKey);
   if (runtimeConfig.mode !== "codex") throw new Error("El runtime real de Codex no está activo.");
@@ -182,18 +198,13 @@ async function executeTurn(input: ScheduledExecutionInput, host: Awaited<ReturnT
       usersRoot: input.installation.paths.usersRoot,
     }),
   };
-  let runtimeThreadToken: string | null = null;
   let hostEventsClosed = false;
   let runtimeFailure: string | undefined;
   let hostFailureCode: string | undefined;
   const emit = async (event: WorkerCodexTurnEvent) => {
     if (host && (hostEventsClosed || signal.aborted)) return;
     if (event.type === "error") runtimeFailure = event.message;
-    if (event.type === "runtimeThread") {
-      runtimeThreadToken = event.threadToken;
-      return;
-    }
-    if (event.type === "runtimeTurn" || event.type === "runtimeUsage") return;
+    if (event.type === "runtimeThread" || event.type === "runtimeTurn" || event.type === "runtimeUsage") return;
     assistantMessage = applyChatStreamEvent(assistantMessage, event as ChatStreamEvent);
   };
 
@@ -249,7 +260,9 @@ async function executeTurn(input: ScheduledExecutionInput, host: Awaited<ReturnT
     hostEventsClosed = true;
   }
   if (assistantMessage.status === "streaming") assistantMessage = { ...assistantMessage, status: "error" };
-  await finishThreadTurn(input.session, threadId, assistantMessage, runtimeThreadToken);
+  // The execution's runtime is private to the occurrence and its recovery
+  // journal. Keep any interactive runtime already bound to the visible chat.
+  await finishThreadTurn(input.session, threadId, assistantMessage, null);
   if (hostFailureCode) throw Error(hostFailureCode);
   await assertPersistedResult(assistantMessage);
   return { threadId, ...(host ? { deadlineAt: host.terminalDeadlineAt, finalize: host.finalize } : {}) };

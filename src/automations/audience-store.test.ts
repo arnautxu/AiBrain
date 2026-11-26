@@ -44,4 +44,20 @@ describe("FileAutomationAudienceStore", () => {
     await expect(store.record({ ...delivery, runKey: `${delivery.runKey}:retry` }))
       .rejects.toMatchObject({ code: "AUTOMATION_DELIVERY_CONFLICT" });
   });
+
+  it("reuses an existing result chat only for the same task, project and owner", async () => {
+    const dataRoot = await mkdtemp(path.join(os.tmpdir(), "aibrain-audience-delivery-"));
+    roots.push(dataRoot);
+    const store = new FileAutomationAudienceStore({ installationId: "audience-qa", dataRoot });
+    const binding = await store.record(delivery);
+    const future = { ...delivery, runKey: `${delivery.taskId}:2026-08-31T09:00:00.000Z` };
+
+    expect(await store.record(future, { reuseTaskThread: true })).toEqual(binding);
+    expect(await store.findLatestTaskThread(delivery)).toEqual(binding);
+    expect(await store.list()).toEqual([binding]);
+    await expect(store.record({ ...future, ownerUserId: "00000000-0000-4000-8000-000000000002" },
+      { reuseTaskThread: true })).rejects.toMatchObject({ code: "AUTOMATION_DELIVERY_CONFLICT" });
+    await expect(store.record({ ...delivery, threadId: "30000000-0000-4000-8000-000000000002" },
+      { reuseTaskThread: true })).rejects.toMatchObject({ code: "AUTOMATION_DELIVERY_CONFLICT" });
+  });
 });

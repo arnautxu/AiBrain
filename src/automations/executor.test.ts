@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   finishThreadTurn: vi.fn(),
   getThread: vi.fn(),
   beginThreadTurn: vi.fn(),
+  recordAudience: vi.fn(),
+  findLatestTaskThread: vi.fn(),
   messages: [] as Array<Record<string, unknown>>,
 }));
 
@@ -23,7 +25,12 @@ vi.mock("@/runtime/approval-store", () => ({ FileApprovalStore: class {} }));
 vi.mock("@/memory", () => ({ LocalFileMemoryService: class {} }));
 vi.mock("@/runtime/memory-turn", () => ({ FileMemoryTurnAuditSink: class {} }));
 vi.mock("@/runtime/permission-turn", () => ({ resolveServerTurnPermissions: vi.fn(async () => ({})) }));
-vi.mock("@/automations/audience-store", () => ({ FileAutomationAudienceStore: class { async record() {} } }));
+vi.mock("@/automations/audience-store", () => ({
+  FileAutomationAudienceStore: class {
+    record = mocks.recordAudience;
+    findLatestTaskThread = mocks.findLatestTaskThread;
+  },
+}));
 vi.mock("@/connectors/mentions", () => ({
   authorizedConnectorMentionIdsForTurn: vi.fn(async () => ["gmail", "attio"]),
 }));
@@ -40,7 +47,8 @@ vi.mock("@/workbench/store", () => ({
     projectMemory: "",
     projectSources: [],
     visibleProjects: [],
-    branchHistory: null,
+    runtimeThreadToken: "old-runtime",
+    branchHistory: "old conversation",
   })),
   beginThreadTurn: mocks.beginThreadTurn,
   getThread: mocks.getThread,
@@ -48,6 +56,7 @@ vi.mock("@/workbench/store", () => ({
 }));
 
 import { executeScheduledTurn } from "@/automations/executor";
+import { createThread } from "@/workbench/store";
 
 const session: AuthSession = {
   provider: "local",
@@ -97,6 +106,9 @@ beforeEach(() => {
   mocks.getThread.mockReset();
   mocks.getThread.mockImplementation(async () => ({ messages: mocks.messages }));
   mocks.beginThreadTurn.mockReset();
+  mocks.findLatestTaskThread.mockReset().mockResolvedValue(null);
+  mocks.recordAudience.mockClear();
+  vi.mocked(createThread).mockClear();
   mocks.beginThreadTurn.mockImplementation(async (_session, _threadId, userMessage, assistantMessage) => {
     mocks.messages = [userMessage, assistantMessage];
     return { outcome: "created", assistantMessage };
@@ -106,6 +118,7 @@ beforeEach(() => {
   });
   mocks.runWorkerCodexTurn.mockImplementation(async (...args: unknown[]) => {
     const emit = args[10] as (event: unknown) => Promise<void>;
+    await emit({ type: "runtimeThread", threadToken: "private-occurrence-runtime" });
     await emit({ type: "content", value: "TEST-AUTO-P0-OK" });
     await emit({ type: "done" });
   });
@@ -133,11 +146,43 @@ describe("scheduled automation execution", () => {
     expect(call?.[16]).toBeUndefined();
     expect(call?.[17]).toBe(session);
     expect(call?.[18]).toBe(true);
+    expect(call?.[3]).toBeNull();
+    expect(call?.[13]).toMatchObject({ runtimeThreadToken: null, branchHistory: null });
     expect(mocks.finishThreadTurn).toHaveBeenCalledOnce();
     expect(mocks.messages).toEqual([
       expect.objectContaining({ role: "user", content: task.prompt }),
       expect.objectContaining({ role: "assistant", status: "complete", content: "TEST-AUTO-P0-OK" }),
     ]);
+  });
+
+  it("keeps new occurrences in the existing result chat without replaying its context", async () => {
+    const chat = "30000000-0000-4000-8000-000000000007";
+    mocks.findLatestTaskThread.mockResolvedValue({ threadId: chat });
+    const first = `${task.id}:2030-08-30T08:02:00.000Z`;
+    const second = `${task.id}:2030-08-31T08:02:00.000Z`;
+    const recorded = [] as Array<Record<string, unknown>>;
+    mocks.beginThreadTurn.mockImplementation(async (_session, _threadId, userMessage, assistantMessage) => {
+      recorded.push(userMessage, assistantMessage);
+      mocks.messages = [...recorded];
+      return { outcome: "created", assistantMessage };
+    });
+    mocks.finishThreadTurn.mockImplementation(async (_session, _threadId, assistantMessage) => {
+      recorded[recorded.length - 1] = assistantMessage;
+      mocks.messages = [...recorded];
+    });
+
+    await expect(executeScheduledTurn({ installation, session, task, runKey: first })).resolves.toEqual({ threadId: chat });
+    await expect(executeScheduledTurn({ installation, session, task, runKey: second })).resolves.toEqual({ threadId: chat });
+
+    expect(createThread).not.toHaveBeenCalled();
+    expect(mocks.recordAudience.mock.calls.map(([delivery]) => [delivery.runKey, delivery.threadId]))
+      .toEqual([[first, chat], [second, chat]]);
+    expect(mocks.runWorkerCodexTurn.mock.calls.map((call) => [call[0].threadId, call[3], call[13].branchHistory]))
+      .toEqual([[chat, null, null], [chat, null, null]]);
+    expect(mocks.finishThreadTurn.mock.calls.map((call) => [call[1], call[3]]))
+      .toEqual([[chat, null], [chat, null]]);
+    expect(new Set(recorded.map(({ id }) => id)).size).toBe(4);
+    expect(recorded.filter(({ role, status }) => role === "assistant" && status === "complete")).toHaveLength(2);
   });
 
   it("does not mark an occurrence successful when the result conversation is empty", async () => {

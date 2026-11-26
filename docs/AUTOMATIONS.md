@@ -88,7 +88,9 @@ RestartSec=5
 - Extracción automática pendiente: `<usersRoot>/<userId>/memory/automatic-jobs/`.
 - El identificador de una ejecución programada deriva de tarea + instante; el de una ejecución manual deriva de tarea + id de solicitud del cliente.
 - La concesión expira si el proceso muere y se renueva mientras el turno sigue activo.
-- La conversación y los mensajes del turno usan ids deterministas. Tras una recuperación, el store y el workbench reutilizan el mismo resultado visible y rechazan duplicados ya terminales.
+- Cada tarea acumula sus resultados en una conversación visible del mismo proyecto. Se reutiliza la conversación activa más reciente vinculada a la tarea y a su propietario. Los chats anteriores conservan sus mensajes y vínculos.
+- La conversación y los mensajes del turno usan ids deterministas. Tras una recuperación, el store y el workbench respetan la conversación ya registrada para esa ocurrencia y rechazan duplicados ya terminales.
+- Cada ocurrencia nueva inicia un hilo privado de Codex con la petición actual, sus entradas autorizadas y el contexto vigente del proyecto. El historial y los adjuntos de la conversación visible se conservan para su consulta en el workbench.
 - Una ejecución solo se asienta como correcta después de releer la conversación y confirmar que conserva el prompt y una respuesta terminal no vacía.
 - El journal conserva los snapshots internos `running`, pero el historial de producto proyecta un único estado actual por `runKey + attempt`; preparar el thread y terminar el mismo intento nunca crea filas duplicadas.
 - El selector muestra un único perfil canónico por email local. La autorización de resultados permanece ligada al UUID exacto persistido: un perfil recreado con el mismo email no hereda acceso. Grupos y personas se resuelven contra miembros habilitados en cada lectura.
