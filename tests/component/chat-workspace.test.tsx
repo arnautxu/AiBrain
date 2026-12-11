@@ -160,6 +160,50 @@ beforeAll(() => {
 });
 
 describe("chat workspace simplificado", () => {
+  it("uses the current branch history for the accuracy notice and opens a new chat in its project", () => {
+    const onDestinationChange = vi.fn();
+    const messages = Array.from({ length: 40 }, (_, index) => ({
+      ...assistantMessage(), id: `message-${index}`, content: `Message ${index}`, approvals: [],
+    }));
+    const thread: WorkbenchThread = {
+      id: "branch", projectId: project.id, title: "Long branch", status: "active", pinned: false,
+      createdAt: project.createdAt, updatedAt: project.updatedAt, messages,
+      lineage: { parentThreadId: "parent", branchedFromMessageId: "message-38", kind: "branch" },
+    };
+    const { updateProps } = renderWorkspace(thread, project, { onDestinationChange });
+    expect(screen.getByText(/respuestas pueden perder precisión/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Nuevo chat" }));
+    expect(onDestinationChange).toHaveBeenCalledWith(project.id);
+
+    act(() => updateProps({ thread: { ...thread, id: "short-branch", messages: messages.slice(0, 39) } }));
+    expect(screen.queryByText(/respuestas pueden perder precisión/)).not.toBeInTheDocument();
+  });
+
+  it("groups two different document types in the desktop artifact grid", () => {
+    const pdf = {
+      id: "pdf", type: "document", name: "Informe.pdf", kind: "pdf", mimeType: "application/pdf",
+      size: 128, status: "ready", pages: null, previewUrl: null, url: "/api/threads/thread/artifacts/pdf?download=1",
+      publicationStatus: null, publicationError: null, targetLabel: null, error: null,
+    } as const;
+    const workbook = {
+      ...pdf, id: "xlsx", name: "Datos.xlsx", kind: "xlsx",
+      url: "/api/threads/thread/artifacts/xlsx?download=1",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    } as const;
+    renderWorkspace({
+      id: "thread", projectId: project.id, title: "Entregables", status: "active", pinned: false,
+      createdAt: project.createdAt, updatedAt: project.updatedAt,
+      messages: [{ ...assistantMessage(), approvals: [], artifacts: [pdf, workbook] }],
+    });
+    const first = screen.getByRole("heading", { name: pdf.name }).closest("article");
+    const second = screen.getByRole("heading", { name: workbook.name }).closest("article");
+    const grid = first?.parentElement?.parentElement;
+    expect(grid).toHaveClass("grid-cols-1", "sm:grid-cols-2");
+    expect(second?.parentElement?.parentElement).toBe(grid);
+    expect(screen.getByRole("link", { name: "Descargar Informe.pdf" })).toHaveAttribute("href", pdf.url);
+    expect(screen.getByRole("link", { name: "Descargar Datos.xlsx" })).toHaveAttribute("href", workbook.url);
+  });
+
   it("shows a result from an unshared project without an editable composer or a misleading runtime error", () => {
     const thread: WorkbenchThread = { id: "thread-1", projectId: "private-owner-project", title: "Programada · Factures",
       status: "active", pinned: false, createdAt: project.createdAt, updatedAt: project.updatedAt,

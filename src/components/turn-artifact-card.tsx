@@ -55,7 +55,7 @@ function DocumentCard({ artifact, onPreview }: {
 }) {
   const t = useUiText();
   return (
-    <article className="max-w-[420px] overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface-raised)]">
+    <article className="max-w-[420px] min-w-0 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface-raised)]">
       <header className="flex items-center gap-2.5 px-3 py-2.5">
         <span className="grid size-8 shrink-0 place-items-center rounded-md bg-[var(--surface-muted)] text-[var(--text-secondary)]"><DocumentIcon kind={artifact.previewFormat === "spreadsheet" ? "xlsx" : artifact.kind} /></span>
         <div className="min-w-0 flex-1">
@@ -63,7 +63,7 @@ function DocumentCard({ artifact, onPreview }: {
           <p className="mt-0.5 text-caption-1-regular text-[var(--text-muted)]">{artifact.previewFormat === "spreadsheet" ? t("Excel · vista de datos") : artifact.kind.toUpperCase()} · {Math.ceil(artifact.size / 1024)} {" "}{t("KB")}{artifact.pages ? ` · ${artifact.pages} ${artifact.pages === 1 ? t("página") : t("páginas")}` : ""}</p>
         </div>
         {artifact.status === "ready" && artifact.previewUrl && onPreview ? <button type="button" className="touch-target grid size-8 shrink-0 place-items-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-muted)] hover:text-[var(--text)] active:scale-[0.98]" aria-label={t("Previsualizar {nombre}", { nombre: artifact.name })} title={t("Vista previa")} onClick={() => onPreview(artifact)}><Eye size={15} /></button> : null}
-        {artifact.status === "ready" ? <a href={artifact.url} download={artifact.previewFormat === "spreadsheet" ? `${artifact.name}.preview.json` : artifact.name} className="touch-target grid size-8 shrink-0 place-items-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-muted)] hover:text-[var(--text)] active:scale-[0.98]" aria-label={artifact.previewFormat === "spreadsheet" ? t("Descargar datos de la vista previa") : t("Descargar {nombre}", { nombre: artifact.name })} title={t("Descargar")}><DownloadSimple size={15} /></a> : null}
+        {artifact.status === "ready" && artifact.previewFormat !== "spreadsheet" ? <a href={artifact.url} download={artifact.name} className="touch-target grid size-8 shrink-0 place-items-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-muted)] hover:text-[var(--text)] active:scale-[0.98]" aria-label={t("Descargar {nombre}", { nombre: artifact.name })} title={t("Descargar")}><DownloadSimple size={15} /></a> : null}
       </header>
       {artifact.status === "processing" ? (
         <div className="flex items-center gap-2 border-t border-[var(--border-subtle)] px-3 py-2 text-body-2-regular text-[var(--text-muted)]" role="status"><SpinnerGap size={14} className="motion-safe:animate-spin" />{t("Preparando una vista previa segura…")}</div>
@@ -71,7 +71,7 @@ function DocumentCard({ artifact, onPreview }: {
         <div className="flex items-center gap-2 border-t border-[var(--border-subtle)] px-3 py-2 text-body-2-medium text-[var(--danger)]" role="alert"><WarningCircle size={15} className="shrink-0" />{artifact.error ?? t("No se ha podido generar la vista previa.")}</div>
       ) : artifact.previewUrl && onPreview ? (
         <button type="button" className="touch-target flex min-h-10 w-full items-center justify-between border-t border-[var(--border-subtle)] px-3 text-left text-body-2-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text)] active:bg-[var(--surface-selected)]" onClick={() => onPreview(artifact)}><span>{artifact.previewFormat === "spreadsheet" ? t("Ver hojas del libro") : t("Revisar antes de descargar")}</span><span aria-hidden>›</span></button>
-      ) : artifact.previewUrl ? (
+      ) : artifact.previewFormat === "spreadsheet" ? null : artifact.previewUrl ? (
         <details className="border-t border-[var(--border-subtle)]">
           <summary className="cursor-pointer list-none px-3 py-2 text-caption-1-medium text-[var(--text-muted)] hover:text-[var(--text)] [&::-webkit-details-marker]:hidden">{t("Vista previa ›")}</summary>
           <a href={artifact.url} target="_blank" rel="noreferrer" className="block bg-[var(--surface-muted)] p-3" aria-label={t("Abrir {p0}", { p0: artifact.name })}>
@@ -119,4 +119,23 @@ export function TurnArtifactCard({ artifact, onPreviewDocument, onOpenBrowser }:
     height={artifact.height}
     className="w-full max-w-[640px]"
   />;
+}
+
+export function TurnArtifactCards({ artifacts, onPreviewDocument, onOpenBrowser }: {
+  artifacts: readonly GeneratedArtifact[];
+  onPreviewDocument?: (artifact: DocumentArtifact) => void;
+  onOpenBrowser?: () => void;
+}) {
+  if (!artifacts.length) return null;
+  const documentCount = artifacts.filter((artifact) => artifact.type === "document").length;
+  const imageGrid = artifacts.length > 1 && artifacts.every((artifact) => artifact.type === "image");
+  return (
+    <div className={`mt-4 grid min-w-0 grid-cols-1 gap-3 ${documentCount > 1 || imageGrid ? "sm:grid-cols-2" : ""}`}>
+      {artifacts.map((artifact) => (
+        <div key={artifact.id} className={documentCount > 1 && artifact.type !== "document" ? "sm:col-span-2" : undefined}>
+          <TurnArtifactCard artifact={artifact} onPreviewDocument={onPreviewDocument} onOpenBrowser={onOpenBrowser} />
+        </div>
+      ))}
+    </div>
+  );
 }

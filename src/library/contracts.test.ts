@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { DocumentArtifact } from "@/lib/chat-contract";
 import type { MemoryRecord } from "@/memory/types";
 import type { WorkbenchSnapshot } from "@/workbench/types";
 import { buildGlobalSearchResults, buildLibraryItems } from "@/library/contracts";
@@ -117,6 +118,31 @@ describe("library and global search indexes", () => {
     };
     expect(buildLibraryItems(officeSnapshot).find((item) => item.type === "upload")?.previewUrl)
       .toBe(`/api/threads/${threadId}/documents/${uploadId}/preview/document.pdf`);
+  });
+
+  it("indexes real JSON files without offering internal spreadsheet preview data", () => {
+    const json: DocumentArtifact = {
+      id: artifactId, type: "document", name: "resultado.json", kind: "text", mimeType: "application/json",
+      url: "/api/threads/test/artifacts/resultado", size: 100, status: "ready", pages: null,
+      previewUrl: null, publicationStatus: null, publicationError: null, targetLabel: null, error: null,
+    };
+    const spreadsheet: DocumentArtifact = {
+      ...json, id: "worksheet", name: "horarios.xlsm", previewFormat: "spreadsheet",
+      url: "/api/projects/test/files?path=preview.json&raw=1&download=1",
+    };
+    const source: WorkbenchSnapshot = {
+      ...snapshot,
+      threads: snapshot.threads.map((thread) => ({
+        ...thread,
+        messages: thread.messages.map((message) => message.id === assistantMessageId ? {
+          ...message, artifacts: [json, spreadsheet],
+        } : message),
+      })),
+    };
+    const documents = buildLibraryItems(source).filter((item) => item.type === "document");
+    expect(documents).toMatchObject([{ name: json.name, downloadUrl: `${json.url}?download=1` }]);
+    expect(buildGlobalSearchResults(source, "horarios", [])).toEqual([]);
+    expect(buildGlobalSearchResults(source, "resultado", [])).toMatchObject([{ type: "artifact", title: json.name }]);
   });
 
   it("finds typed, navigable results across messages, files, artifacts, activity and memory", () => {

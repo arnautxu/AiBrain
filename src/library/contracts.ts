@@ -176,6 +176,7 @@ function artifactItem(input: {
     };
   }
   if (input.artifact.type === "document") {
+    if (input.artifact.previewFormat === "spreadsheet") return null;
     return {
       ...common,
       type: "document",
@@ -332,6 +333,7 @@ export function buildGlobalSearchResults(
         });
       }
       for (const artifact of message.artifacts) {
+        if (artifact.type === "document" && artifact.previewFormat === "spreadsheet") continue;
         const detail = artifact.type === "image" ? artifact.prompt ?? "" : artifact.type === "document"
           ? `${artifact.kind} ${artifact.targetLabel ?? ""}` : `${artifact.status} ${artifact.error ?? ""}`;
         if (!match(`${artifact.name} ${detail}`, needle)) continue;

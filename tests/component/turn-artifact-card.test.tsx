@@ -37,6 +37,27 @@ describe("TurnArtifactCard", () => {
     expect(screen.getByRole("link", { name: "Descargar informe.pdf" })).toHaveAttribute("href", documentArtifact.url);
   });
 
+  it("offers a source spreadsheet preview without exposing its internal JSON download", () => {
+    const onPreview = vi.fn();
+    const spreadsheet: DocumentArtifact = {
+      ...documentArtifact, name: "Datos.xlsm", kind: "text", mimeType: "application/json",
+      previewFormat: "spreadsheet", publicationStatus: null,
+    };
+    render(<TurnArtifactCard artifact={spreadsheet} onPreviewDocument={onPreview} />);
+    screen.getByRole("button", { name: "Ver hojas del libro" }).click();
+    expect(onPreview).toHaveBeenCalledWith(spreadsheet);
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("keeps the normal download for a JSON deliverable", () => {
+    const json: DocumentArtifact = {
+      ...documentArtifact, name: "resultado.json", kind: "text", mimeType: "application/json",
+      previewUrl: null, publicationStatus: null,
+    };
+    render(<TurnArtifactCard artifact={json} />);
+    expect(screen.getByRole("link", { name: "Descargar resultado.json" })).toHaveAttribute("download", json.name);
+  });
+
   it("announces document conversion errors", () => {
     render(<TurnArtifactCard artifact={{ ...documentArtifact, status: "error", previewUrl: null, publicationStatus: null, error: "El PDF está cifrado." }} />);
     const alert = screen.getByRole("alert");

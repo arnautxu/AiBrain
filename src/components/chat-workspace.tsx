@@ -50,10 +50,10 @@ import type { ComposerExperience } from "@/lib/composer-experience";
 import { LandingTasks } from "@/components/landing-tasks";
 
 import { landingSuggestions } from "@/lib/landing-suggestions";
-import { isStandaloneProject, type WorkbenchProject, type WorkbenchThread } from "@/workbench/types";
+import { isStandaloneProject, workbenchProjectAccess, type WorkbenchProject, type WorkbenchThread } from "@/workbench/types";
 import { currentTurnStatusLabel, hasRelevantWorkProcess, TurnActivity } from "@/components/turn-activity";
 import { publicActivityText, publicAssistantText } from "@/ui/public-activity";
-import { TurnArtifactCard } from "@/components/turn-artifact-card";
+import { TurnArtifactCards } from "@/components/turn-artifact-card";
 import { DocumentPublicationCard } from "@/components/document-publication-card";
 import { TurnSourceChips } from "@/components/turn-sources";
 import { VoiceDictationControl, type VoiceNoticeKind } from "@/components/voice-controls";
@@ -66,6 +66,9 @@ import type { ConnectorMention } from "@/connectors/mentions-contract";
 import { useMenuKeyboardNavigation } from "@/ui/use-menu-keyboard-navigation";
 import { restoreRequestDocument } from "@/ui/restore-request-documents";
 import { readerScrolledAway } from "@/ui/reader-scroll-intent";
+
+const LONG_CONVERSATION_MESSAGE_COUNT = 40;
+const LONG_CONVERSATION_TEXT_LENGTH = 48_000;
 
 type ChatWorkspaceProps = {
   liveAnswers?: LiveAnswerStore;
@@ -388,13 +391,7 @@ function AssistantMessage({
 
       {message.status === "stopped" ? <p className="mt-3 text-[12px] text-[var(--text-muted)]">{t("Respuesta detenida.")}</p> : null}
 
-      {message.artifacts.length ? (
-        <div className={`mt-4 grid min-w-0 grid-cols-1 gap-3 ${message.artifacts.length > 1 && message.artifacts.every((artifact) => artifact.type === "image") ? "sm:grid-cols-2" : ""}`}>
-          {message.artifacts.map((artifact) => (
-            <TurnArtifactCard key={artifact.id} artifact={artifact} onPreviewDocument={onPreviewDocument} onOpenBrowser={onOpenBrowser} />
-          ))}
-        </div>
-      ) : null}
+      <TurnArtifactCards artifacts={message.artifacts} onPreviewDocument={onPreviewDocument} onOpenBrowser={onOpenBrowser} />
 
       {publications.map((draft) => (
         <DocumentPublicationCard key={draft.id} draft={draft} readOnly={readOnly} onFreeze={onFreezePublication} onDecide={onDecidePublication} />
@@ -656,6 +653,12 @@ export function ChatWorkspace({
   }, [resizeComposer]);
 
   const hasMessages = Boolean(thread?.messages.length);
+  // A branch already carries its selected history in messages.
+  const longConversation = Boolean(thread && (thread.messages.length >= LONG_CONVERSATION_MESSAGE_COUNT ||
+    thread.messages.reduce((total, message) => total + message.content.length, 0) >= LONG_CONVERSATION_TEXT_LENGTH));
+  const freshChatProjectId = project?.id === thread?.projectId && project?.status === "active" &&
+    workbenchProjectAccess(project).canEdit && !documentUploading &&
+    !attachments.length && !documents.length && !serverReferences.length ? project.id : null;
   useMenuViewport(composerMenuRef, composerMenuOpen, hasMessages ? "above" : "below");
   const composerEngaged = Boolean(prompt.trim() || attachments.length || documents.length || selectedConnectorMentionIds.length);
   const canAttachImages = manifest.composer.images && (runtimeStatus.mode === "demo" || runtimeStatus.capabilities.imageInput);
@@ -1008,6 +1011,12 @@ export function ChatWorkspace({
             className="mb-2 max-w-none"
           /> : null}
           {!networkOnline ? <div className={`menu-enter flex min-h-11 items-center justify-center gap-2 rounded-[18px] border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-2.5 text-center text-[12px] text-[var(--text-secondary)] shadow-[var(--shadow-popover)] ${hasMessages ? "mb-2" : "absolute inset-x-0 bottom-full mb-2"}`} role="alert"><WarningCircle size={15} className="shrink-0 text-[var(--text-subtle)]" />{t("Sin conexión. El historial sigue disponible y no se enviará nada.")}</div> : streamRecovery ? <div className={hasMessages ? "mb-2" : "absolute inset-x-0 bottom-full mb-2"}><StreamRecoveryBanner {...streamRecovery} /></div> : sending && !hasMessages ? <div className="absolute inset-x-0 bottom-full mb-2 flex min-h-9 items-center justify-center gap-2 text-center text-[11px] text-[var(--text-secondary)]" role="status"><span className="size-3.5 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--text-secondary)] motion-reduce:animate-none" aria-hidden="true" />{t("Enviando solicitud")}</div> : runtimeStatus.codex === "checking" ? <div className={`flex min-h-9 items-center justify-center gap-2 text-center text-[11px] text-[var(--text-secondary)] ${hasMessages ? "mb-2" : "absolute inset-x-0 bottom-full mb-2"}`} role="status"><span className="size-3.5 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--text-secondary)] motion-reduce:animate-none" aria-hidden="true" />{t("Conectando con el servicio…")}</div> : runtimeStatus.mode === "codex" && !runtimeStatus.ready ? <div className={`menu-enter flex min-h-11 flex-wrap items-center justify-center gap-2 rounded-[18px] border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-2.5 text-center text-[12px] text-[var(--text-secondary)] shadow-[var(--shadow-popover)] ${hasMessages ? "mb-2" : "absolute inset-x-0 bottom-full mb-2"}`} role="alert"><WarningCircle size={15} className="shrink-0 text-[var(--text-subtle)]" /><span>{t("El servicio no está disponible. Puedes revisar el historial.")}</span><button type="button" className="min-h-8 rounded-full border border-[var(--border-strong)] bg-[var(--surface-raised)] px-3 text-[11px] font-semibold text-[var(--text)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]" onClick={onRetryRuntime}>{t("Reintentar")}</button></div> : null}
+          {hydrated && longConversation ? (
+            <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-3 py-2 text-[12px] text-[var(--text-secondary)]">
+              <p className="min-w-0 flex-1" role="status">{t("En chats largos, las respuestas pueden perder precisión. Abre un chat nuevo y añade los datos importantes para continuar.")}</p>
+              {freshChatProjectId ? <button type="button" className="touch-target shrink-0 rounded-lg px-2 font-semibold text-[var(--text)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus)]" onClick={() => onDestinationChange(freshChatProjectId)}>{t("Nuevo chat")}</button> : null}
+            </div>
+          ) : null}
           <div
             ref={composerShellRef}
             data-testid="composer"

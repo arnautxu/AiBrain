@@ -31,7 +31,7 @@ it("opens a spreadsheet inside the document panel with escaped values and sheet 
   expect(screen.getByRole("cell", { name: "<script>unsafe()</script>" })).toBeInTheDocument();
   expect(document.querySelector("script")).toBeNull();
   expect(screen.getByRole("columnheader", { name: "C" })).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Descargar datos de la vista previa" })).toHaveAttribute("download", "Horaris.xlsm.preview.json");
+  expect(screen.queryByRole("link")).not.toBeInTheDocument();
   fireEvent.change(screen.getByRole("combobox", { name: "Hoja del libro" }), { target: { value: "1" } });
   expect(screen.getByRole("cell", { name: "17:00" })).toBeInTheDocument();
   expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/api/projects/"), expect.objectContaining({ cache: "no-store", credentials: "same-origin" }));
